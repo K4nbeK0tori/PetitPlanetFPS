@@ -1,0 +1,61 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check executable
+        shell: pwsh
+        run: |
+          ./build.ps1
+          ./smoke.ps1
+          $ver = [Reflection.AssemblyName]::GetAssemblyName("$pwd/PetitPlanetFPS.exe").Version.ToString(3)
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$ver") {
+            throw 'Tag must match AssemblyVersion (vX.Y.Z)'
+          }
+          New-Item -ItemType Directory dist
+          $zip = "dist/PetitPlanetFPS-v$ver-win.zip"
+          $exe = "PetitPlanetFPS.exe"
+          "$( (Get-FileHash $exe).Hash )  $exe" | Set-Content SHA256.txt -Encoding ascii
+          Compress-Archive -LiteralPath $exe, 'LICENSE', 'README.md', 'Preview.png', 'SHA256.txt' -DestinationPath $zip
+          "$((Get-FileHash $zip).Hash)  $(Split-Path $zip -Leaf)" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'K4nbeK0tori/PetitPlanetFPS'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify and publish tested archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -n windows
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag "PetitPlanetFPS-$GITHUB_REF_NAME-win.zip" SHA256SUMS.txt \
+            --title "PetitPlanetFPS $GITHUB_REF_NAME" \
+            --notes 'Windows · 资源版本 6985709 · 60 / 240 FPS。请先退出游戏并备份。非官方工具，可能触发资源修复或账号封禁。此版本未签名。下载 ZIP 后用 SHA256SUMS.txt 核对。'

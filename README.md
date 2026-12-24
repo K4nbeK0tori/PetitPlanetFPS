@@ -1,4 +1,8 @@
-# PetitPlanetFPS 1.2
+# PetitPlanetFPS
+
+[下载 Windows 版](https://github.com/K4nbeK0tori/PetitPlanetFPS/releases/latest) · [构建状态](https://github.com/K4nbeK0tori/PetitPlanetFPS/actions/workflows/windows.yml) · [MIT 许可证](LICENSE)
+
+Unofficial offline Windows utility for Petit Planet. It backs up a known game resource and switches its frame rate setting between 60 and 240 FPS. It does not alter the game executable, bypass integrity checks or distribute game files. Game updates or verification may undo the change. Use at your own risk.
 
 ![星布谷地帧率工具界面](Preview.png)
 
@@ -52,7 +56,19 @@
 
 ## Windows 签名与发布
 
-本次测试包未签名。Windows SmartScreen 可能提示发行者未知。请保留安全防护，来源或哈希不确定时不要运行。SHA256.txt 仅用于比对文件内容，不能证明发行者身份。
+当前发布包未签名。Windows SmartScreen 可能提示发行者未知。请保留安全防护，来源或哈希不确定时不要运行。SHA256.txt 仅用于比对文件内容，不能证明发行者身份。
 
 发布者如已取得受信任的代码签名证书，可在装有 Windows SDK 的开发者 PowerShell 中运行 sign.ps1，传入当前用户证书的 Thumbprint 和证书机构提供的 TimestampUrl。先构建，再签名与验证，最后重新计算 SHA-256 并打包。新版本即使已签名也可能触发信誉提示。详见 [Microsoft SmartScreen 说明](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)。
+
+
+## 自动构建和发布
+
+main 分支、拉取请求和手动运行均会编译、检查嵌入资源、测试未知文件拒写并生成压缩包。CI 使用合成文件，不上传游戏资源。真实样本的往返测试由维护者在本地执行。发布时先更新 Main.cs 中的 AssemblyVersion，推送匹配的 vX.Y.Z 标签。只有源仓库的标签推送能创建 Release。下载后使用 Get-FileHash 核对压缩包与 SHA256SUMS.txt。
+
+## 隐私、卸载与维护
+
+程序仅在本机处理文件，不联网，不收集或发送用户信息。卸载前先在工具内恢复 60 FPS，确认正常后删除程序及不再需要的备份。如版本已变化，使用官方启动器修复。
+维护者、代码审核及发布负责人为 [K4nbeK0tori](https://github.com/K4nbeK0tori)。外部贡献请提交拉取请求供审核。当前未获得 SignPath 签名。
+
+项目按 [MIT](LICENSE) 许可发布。许可不涵盖第三方游戏资源或商标。项目与游戏厂商无关联。
 
