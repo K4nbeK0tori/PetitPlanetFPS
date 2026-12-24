@@ -8,8 +8,14 @@ $backup = Join-Path $dir 'Backups'
 try {
     Copy-Item -LiteralPath $Sample -Destination $f
     $start = [Block]::Inspect($f)
+    $initial = (Get-FileHash -LiteralPath $f).Hash
+    $other = if ($start -eq 60) {240} else {60}
+    try { [Block]::Change($f,$other,$backup,$start);throw "Missing backup accepted" } catch [IO.IOException] {}
+    if ((Get-FileHash -LiteralPath $f).Hash -ne $initial) { throw "Unexpected write" }
     foreach ($fps in 60,240,240,60) {
-        [Block]::Change($f,$fps,$backup)
+         $expected = [Block]::Backup($f,$backup)
+        if ($expected -ne $start -or [Block]::Inspect($f) -ne $start) {throw "Backup altered sample"}
+        [Block]::Change($f,$fps,$backup,$expected)
         if ([Block]::Inspect($f) -ne $fps) { throw 'Mismatch' }
         Write-Output "$start -> $fps OK"
         $start = $fps
@@ -17,12 +23,18 @@ try {
     foreach ($fps in 60,240) {
         if ([Block]::Inspect((Join-Path $backup "6985709-$fps.bak")) -ne $fps) {throw 'Backup mismatch'}
     }
+    try { [Block]::Change($f,240,$backup,220);throw "Changed sample accepted" } catch [IO.IOException] {}
+    $original = Join-Path $backup "6985709-60.bak"
+    [IO.File]::WriteAllBytes($original,[byte[]](1,2,3))
+    try { [Block]::Change($f,240,$backup,60);throw "Bad backup accepted" } catch [IO.InvalidDataException] {}
+    if ([Block]::Inspect($f) -ne 60) {throw "Unexpected write"}
+    Write-Output "Missing, changed and corrupt backup checks OK"
     $bytes = [IO.File]::ReadAllBytes($f)
     $bytes[0] = $bytes[0] -bxor 1
     [IO.File]::WriteAllBytes($f,$bytes)
     $hash = (Get-FileHash -LiteralPath $f).Hash
     $rejected = $false
-    try { [Block]::Change($f,240,$backup) } catch [IO.InvalidDataException] { $rejected = $true }
+    try { $null = [Block]::Backup($f,$backup) } catch [IO.InvalidDataException] { $rejected = $true }
     if (!$rejected -or (Get-FileHash -LiteralPath $f).Hash -ne $hash) {throw 'Unexpected write'}
     Write-Output 'Backups and unknown version rejection OK'
 } finally {
@@ -30,3 +42,4 @@ try {
         Remove-Item -LiteralPath $dir -Recurse -Force
     }
 }
+

@@ -8,7 +8,7 @@ using System.Reflection;
 using System.Drawing.Drawing2D;
 using System.Threading.Tasks;
 
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 [assembly: AssemblyProduct("PetitPlanetFPS")]
 
 public static class Block {
@@ -46,24 +46,52 @@ public static class Block {
             stream.Flush(true);
         }
     }
-    public static void Change(string file, int target, string backupDir) {
-        if (target != 60 && target != 240) throw new ArgumentOutOfRangeException("target");
-        CheckIdle();
-        byte[] data = Read(file);
-        int before = Identify(data);
-        if (before == target) return;
-
-        // Both directions must reproduce a known complete file.
-        data[Offset] = (byte)target;
-        if (Identify(data) != target) throw new InvalidDataException("目标校验失败。");
-        Directory.CreateDirectory(backupDir);
-        string backup = Path.Combine(backupDir, "6985709-" + before + ".bak");
-        if (!File.Exists(backup)) {
-            data[Offset] = (byte)before;
-            Save(backup, data);
-            data[Offset] = (byte)target;
+    static string BackupPath(string dir,int value) {
+        return Path.Combine(dir,"6985709-"+value+".bak");
+    }
+    static void Verify(string dir,int value) {
+        string path=BackupPath(dir,value);
+        if(!File.Exists(path) || Inspect(path)!=value)
+            throw new IOException("备份不存在或校验失败，请重新备份。");
+    }
+    static void Keep(string dir,byte[] data,int value) {
+        string path=BackupPath(dir,value);
+        if(Identify(data)!=value) throw new InvalidDataException("备份数据不匹配。");
+        if(!File.Exists(path)) {
+            string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try {
+                Save(tmp,data);
+                if(Inspect(tmp)!=value)throw new IOException("备份写入失败。");
+                File.Move(tmp,path);
+            } finally {if(File.Exists(tmp))File.Delete(tmp);}
         }
-        if (Inspect(backup) != before) throw new IOException("备份不匹配，已停止。");
+        Verify(dir,value);
+    }
+    public static int Backup(string file,string dir) {
+        CheckIdle();
+        byte[] data=Read(file);
+        int before=Identify(data);
+        Directory.CreateDirectory(dir);
+        Keep(dir,data,before);
+        if(before!=60) {
+            data[Offset]=60;
+            Keep(dir,data,60);
+        }
+        if(Inspect(file)!=before) throw new IOException("资源已变化，请重新备份。");
+        return before;
+    }
+    public static void Change(string file,int target,string dir,int expected) {
+        if(target!=60 && target!=240)throw new ArgumentOutOfRangeException("target");
+        CheckIdle();
+        byte[] data=Read(file);
+        int before=Identify(data);
+        if(before!=expected) throw new IOException("资源已变化，请重新备份。");
+        Verify(dir,before);
+        Verify(dir,60);
+        if(before==target)return;
+        if(target==60)data=Read(BackupPath(dir,60));
+        else data[Offset]=(byte)target;
+        if(Identify(data)!=target)throw new InvalidDataException("目标校验失败。");
         string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try {
             Save(temp, data);
@@ -144,7 +172,10 @@ class MainWindow : Form {
     readonly Timer timer=new Timer { Interval=25 };
     readonly Stopwatch watch=Stopwatch.StartNew();
     readonly Bitmap logo;
-    readonly Pill high,restore,browse,motion;
+    readonly Pill high,restore,browse,motion,backup;
+    int verified;
+    const string Credit="本工具由 GPT6.3Astra 制作";
+    const string Risk="使用本工具可能导致账号封禁，风险由使用者自行承担，作者不承担责任。";
     readonly ToolTip hint=new ToolTip();
     string folder="",error="";
     string Resource {get{return Path.Combine(folder,Block.Relative);}}
@@ -155,7 +186,7 @@ class MainWindow : Form {
     MainWindow() {
         Text="PetitPlanetFPS  ·  星布谷地";
         AutoScaleMode=AutoScaleMode.None;
-        ClientSize=new Size(650,506);BackColor=Art.C(0x10182e);
+        ClientSize=new Size(650,601);BackColor=Art.C(0x10182e);
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
         StartPosition=FormStartPosition.CenterScreen;DoubleBuffered=true;
         var asm=Assembly.GetExecutingAssembly();
@@ -165,12 +196,13 @@ class MainWindow : Form {
         motion=new Pill("",525,14,99,40,false,delegate {animate=!animate;SetMotion();});
         browse=new Pill("选择游戏",492,298,130,51,false,delegate {
             using(var d=new OpenFileDialog {Filter="星布谷地|PetitPlanet.exe",Title="选择 PetitPlanet.exe"}) {
-                if(d.ShowDialog(this)==DialogResult.OK){folder=Path.GetDirectoryName(d.FileName);Scan();}
+                if(d.ShowDialog(this)==DialogResult.OK){verified=0;folder=Path.GetDirectoryName(d.FileName);Scan();}
             }
         });
-        high=new Pill("设为 240 FPS",27,363,290,62,true,delegate {Apply(240);});
-        restore=new Pill("恢复 60 FPS",332,363,290,62,false,delegate {Apply(60);});
-        Controls.AddRange(new Control[]{browse,high,restore,motion});
+        backup=new Pill("备份原文件",27,356,211,55,true,delegate {Apply(0);});
+        high=new Pill("设为 240 FPS",27,418,290,62,true,delegate {Apply(240);});
+        restore=new Pill("恢复 60 FPS",332,418,290,62,false,delegate {Apply(60);});
+        Controls.AddRange(new Control[]{browse,backup,high,restore,motion});
         timer.Tick+=delegate {
             foreach(Pill p in Controls) p.Step();
             Invalidate(new Rectangle(0,62,650,198));
@@ -194,20 +226,34 @@ class MainWindow : Form {
         if(folder.Length==0)error="请选择 PetitPlanet.exe";
         else try {fps=Block.Inspect(Resource);} catch(Exception ex){error=ex.Message;}
         if(old!=fps) change=Now;
-        high.Enabled=fps>0 && fps!=240;
-        restore.Enabled=fps>0 && fps!=60;
+        if(fps!=verified)verified=0;
+        backup.Enabled=fps>0;
+        backup.Text=verified>0?"重新校验备份":"备份原文件";
+        high.Enabled=verified>0 && fps!=240;
+        restore.Enabled=verified>0 && fps!=60;
         hint.SetToolTip(this,error.Length>0?error:folder);
         Invalidate();
     }
     async void Apply(int target) {
-        string prompt=folder+"\n\n请先退出游戏和启动器。\n将「60」档设为 "+target+" FPS，继续吗？\n备份目录\n"+backups;
-        if(MessageBox.Show(this,prompt,Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-        busy=true;browse.Enabled=high.Enabled=restore.Enabled=false;Invalidate();
+        if(busy || (target!=0 && verified==0))return;
         string path=Resource;
+        int expected=verified;
+        if(target!=0) {
+            string prompt=Credit+"\n\n"+Risk+"\n请先退出游戏和启动器。\n\n"+folder+"\n将「60」档设为 "+target+" FPS，继续吗？";
+            if(MessageBox.Show(this,prompt,Text,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        }
+        busy=true;verified=0;browse.Enabled=backup.Enabled=high.Enabled=restore.Enabled=false;Invalidate();
         try {
-            await Task.Run(delegate { Block.Change(path,target,backups); });
+            if(target==0) {
+                verified=await Task.Run<int>(delegate {return Block.Backup(path,backups);});
+                string note=verified==60?"原版 60 FPS 文件已备份并校验。":"已保存当前文件，并还原出经校验的原版 60 FPS 备份。";
+                MessageBox.Show(this,note+"\n游戏文件未改动。已有匹配的备份会复用。\n\n"+backups,Text);
+            } else {
+                await Task.Run(delegate {Block.Change(path,target,backups,expected);});
+                MessageBox.Show(this,"已切换至 "+target+" FPS 并通过文件校验。",Text);
+            }
             success=Now;
-        } catch(Exception e){MessageBox.Show(this,e.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        } catch(Exception e){MessageBox.Show(this,e.Message+"\n备份目录\n"+backups,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         finally {busy=false;browse.Enabled=true;Scan();}
     }
     static void Star(Graphics g,float x,float y,float r,Color color) {
@@ -225,7 +271,7 @@ class MainWindow : Form {
         Color mint=Art.C(0x63f4d6),soft=Art.C(0xacc0df),gold=Art.C(0xffdc74);
         g.DrawImage(logo,24,12,43,43);
         Art.Write(g,"PetitPlanetFPS",new Rectangle(73,11,174,43),22,Color.White,true,false,"Segoe UI");
-        Art.Write(g,"星布谷地   /   v1.1",new Rectangle(246,13,220,42),14,soft);
+        Art.Write(g,"星布谷地   /   v1.2",new Rectangle(246,13,220,42),14,soft);
         var state=g.Save();
         var sky=new Rectangle(0,62,650,198);
         g.SetClip(sky);
@@ -265,16 +311,20 @@ class MainWindow : Form {
         Art.Write(g,fps==0?"—":fps.ToString(),new Rectangle(21,96+dy,199,106),84,
             Color.FromArgb(100+(int)(155*progress),Color.White),true,false,"Segoe UI");
         Art.Write(g,"FPS",new Rectangle(fps>=100?195:145,141+dy,80,46),24,mint,true,false,"Segoe UI");
-        string label=busy?"正在备份并校验…":fps==0?"等待识别":fps==60?"原版档位":"已修改";
+        string label=busy?"正在处理…":fps==0?"等待识别":fps==60?"原版档位":"已修改";
         Art.Write(g,label,new Rectangle(30,203,201,32),15,fps==0?gold:mint,true);
         if(fps>0 && !busy) Art.Write(g,"·   SHA-256 已验证",new Rectangle(fps==60?112:96,203,182,32),14,soft);
         Art.Write(g,"游戏目录",new Rectangle(27,268,160,27),15,Color.White,true);
         Art.Write(g,"资源版本 6985709",new Rectangle(489,269,154,27),13,soft);
         Art.Box(g,new Rectangle(28,301,451,44),12,Art.C(0x0c1429),Art.C(0x354564));
         Art.Write(g,folder==""?"选择安装目录中的 PetitPlanet.exe":folder,new Rectangle(39,301,432,44),14,Color.White);
-        Art.Write(g,error==""?"游戏内请选择「60」档。实际帧率取决于硬件和同步设置。":error,
-            new Rectangle(27,436,604,25),14,error==""?soft:gold);
-        Art.Write(g,"非官方工具  ·  修改资源可能触发修复或带来账号风险。",new Rectangle(27,462,604,25),13,soft);
+
+        string note=busy?"正在处理，请稍候…":verified>0?"备份已验证，可切换至另一档位。":"先备份并通过校验，才能切换帧率。";
+        Art.Write(g,note,new Rectangle(250,356,380,55),15,verified>0?mint:soft);
+        Art.Write(g,error==""?"请先退出游戏和启动器。启动游戏后请选择「60」档。":error,
+            new Rectangle(27,484,604,27),14,error==""?soft:gold);
+        Art.Write(g,Credit+"   ·   非官方工具",new Rectangle(27,516,604,27),14,soft,true);
+        Art.Write(g,Risk,new Rectangle(27,547,604,29),14,gold);
     }
     protected override void Dispose(bool disposing) {
         if(disposing){timer.Dispose();hint.Dispose();if(logo!=null)logo.Dispose();}
@@ -285,4 +335,5 @@ class MainWindow : Form {
         Application.Run(new MainWindow());
     }
 }
+
 
