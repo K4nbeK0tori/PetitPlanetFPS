@@ -5,8 +5,10 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Windows.Forms;
 using System.Reflection;
+using System.Drawing.Drawing2D;
+using System.Threading.Tasks;
 
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 [assembly: AssemblyProduct("PetitPlanetFPS")]
 
 public static class Block {
@@ -76,70 +78,211 @@ public static class Block {
     }
 }
 
+
+static class Art {
+    public static Color C(int hex) { return Color.FromArgb(hex | unchecked((int)0xff000000)); }
+    public static void Box(Graphics g, Rectangle r, int radius, Color fill, Color edge) {
+        int d=2*radius;
+        using(var p=new GraphicsPath()) {
+            p.AddArc(r.Left,r.Top,d,d,180,90);
+            p.AddArc(r.Right-d,r.Top,d,d,270,90);
+            p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);
+            p.AddArc(r.Left,r.Bottom-d,d,d,90,90);
+            p.CloseFigure();
+            using(var b=new SolidBrush(fill)) g.FillPath(b,p);
+            using(var pen=new Pen(edge)) g.DrawPath(pen,p);
+        }
+    }
+    public static void Write(Graphics g,string text,Rectangle rect,int size,Color color,bool bold=false,bool center=false,string family="Microsoft YaHei UI") {
+        g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;using(var font=new Font(family,size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
+        using(var b=new SolidBrush(color))
+        using(var format=new StringFormat()) {
+            format.LineAlignment=StringAlignment.Center;
+            format.Alignment=center?StringAlignment.Center:StringAlignment.Near;
+            format.Trimming=StringTrimming.EllipsisCharacter;
+            format.FormatFlags=StringFormatFlags.NoWrap;
+            g.DrawString(text,font,b,rect,format);
+        }
+    }
+}
+
+sealed class Pill : Button {
+    public bool Motion=true;
+    bool over,down;
+    float glow;
+    readonly bool bright;
+    public Pill(string title,int x,int y,int w,int h,bool accent,EventHandler action) {
+        Bounds=new Rectangle(x,y,w,h);Text=title;bright=accent;
+        FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Cursor=Cursors.Hand;
+        BackColor=Art.C(0x10182e);DoubleBuffered=true;
+        MouseEnter+=delegate{over=true;Invalidate();};
+        MouseLeave+=delegate{over=down=false;Invalidate();};
+        MouseDown+=delegate{down=true;Invalidate();};
+        MouseUp+=delegate{down=false;Invalidate();};
+        Click+=action;
+    }
+    public void Step() {
+        float goal=over && Enabled?1:0;
+        if(Math.Abs(goal-glow)<.001) return;
+        glow+=Motion?(goal-glow)*.28f:goal-glow;Invalidate();
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
+        var r=new Rectangle(1,3+(down?2:0)-(int)Math.Round(2*glow),Width-3,Height-7);
+        Color bg=Art.C(!Enabled?0x1a243d:bright?0x52edcc:0x243555);
+        Color ink=Art.C(!Enabled?0x899bb6:bright?0x09233a:0xe3f1ff);
+        Art.Box(g,r,Math.Min(14,r.Height/2),bg,Focused?Color.White:bg);
+        if(!Motion)glow=over && Enabled?1:0;
+        if(Enabled && glow>0) Art.Box(g,r,Math.Min(14,r.Height/2),Color.FromArgb((int)(glow*35),Color.White),Color.Transparent);
+        Art.Write(g,Text,r,Height>50?17:14,ink,true,true);
+    }
+}
+
 class MainWindow : Form {
-    readonly TextBox folder = new TextBox();
-    readonly Label status = new Label();
-    readonly Button high, restore;
-    readonly string backups = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PetitPlanetFPS", "Backups");
-    string Resource { get { return Path.Combine(folder.Text, Block.Relative); } }
-    Label Caption(string text,int top,int height,float size) {
-        var label = new Label {Text=text,Bounds=new Rectangle(26,top,528,height),Font=new Font(Font.FontFamily,size)};
-        Controls.Add(label);
-        return label;
-    }
-    Button ActionButton(string text,int x,int y,int width,int height,EventHandler handler) {
-        var button = new Button {Text=text,Bounds=new Rectangle(x,y,width,height),FlatStyle=FlatStyle.Flat,
-            BackColor=Color.FromArgb(228,240,239),Cursor=Cursors.Hand};
-        button.FlatAppearance.BorderSize=0;
-        button.Click+=handler;
-        Controls.Add(button);
-        return button;
-    }
+    readonly string backups=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PetitPlanetFPS","Backups");
+    readonly Timer timer=new Timer { Interval=25 };
+    readonly Stopwatch watch=Stopwatch.StartNew();
+    readonly Bitmap logo;
+    readonly Pill high,restore,browse,motion;
+    readonly ToolTip hint=new ToolTip();
+    string folder="",error="";
+    string Resource {get{return Path.Combine(folder,Block.Relative);}}
+    int fps;
+    bool busy,animate=SystemInformation.IsMenuAnimationEnabled;
+    double change=-10,success=-10;
+    double Now {get{return watch.Elapsed.TotalSeconds;}}
     MainWindow() {
-        Font=new Font("Microsoft YaHei UI",10);
+        Text="PetitPlanetFPS  ·  星布谷地";
         AutoScaleMode=AutoScaleMode.None;
-        Text="星布谷地 · PetitPlanetFPS  1.0";
-        ClientSize=new Size(580,358);
-        BackColor=Color.White; ForeColor=Color.FromArgb(23,49,58);
-        FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false; StartPosition=FormStartPosition.CenterScreen;
-        Caption("星布谷地  /  帧率设置",19,39,18);
-        Caption("Windows   ·   资源版本 6985709   ·   请先退出游戏和启动器",62,26,10);
-        folder.SetBounds(26,105,402,30); folder.ReadOnly=true; Controls.Add(folder);
-        ActionButton("选择游戏",438,101,116,34,delegate {
-            using(var dialog=new OpenFileDialog {Filter="星布谷地|PetitPlanet.exe",Title="选择 PetitPlanet.exe"}) {
-                if(dialog.ShowDialog()==DialogResult.OK) {folder.Text=Path.GetDirectoryName(dialog.FileName); Scan();}
+        ClientSize=new Size(650,506);BackColor=Art.C(0x10182e);
+        FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
+        StartPosition=FormStartPosition.CenterScreen;DoubleBuffered=true;
+        var asm=Assembly.GetExecutingAssembly();
+        Icon=new Icon(asm.GetManifestResourceStream("Icon"),32,32);
+        using(var src=Image.FromStream(asm.GetManifestResourceStream("Logo")))
+            logo=new Bitmap(src,364,364);
+        motion=new Pill("",525,14,99,40,false,delegate {animate=!animate;SetMotion();});
+        browse=new Pill("选择游戏",492,298,130,51,false,delegate {
+            using(var d=new OpenFileDialog {Filter="星布谷地|PetitPlanet.exe",Title="选择 PetitPlanet.exe"}) {
+                if(d.ShowDialog(this)==DialogResult.OK){folder=Path.GetDirectoryName(d.FileName);Scan();}
             }
         });
-        status.SetBounds(26,151,528,48); Controls.Add(status);
-        high=ActionButton("设为 240 FPS",26,205,258,51,delegate {Apply(240);});
-        high.BackColor=Color.FromArgb(0,108,97); high.ForeColor=Color.White;
-        restore=ActionButton("恢复 60 FPS",296,205,258,51,delegate {Apply(60);});
-        Caption("游戏内请选择「60」档。实际帧率取决于硬件和同步设置。\n非官方工具，修改资源可能触发修复或带来账号风险。",278,65,10);
-        foreach (var drive in DriveInfo.GetDrives()) {
-            if (drive.DriveType!=DriveType.Fixed) continue;
+        high=new Pill("设为 240 FPS",27,363,290,62,true,delegate {Apply(240);});
+        restore=new Pill("恢复 60 FPS",332,363,290,62,false,delegate {Apply(60);});
+        Controls.AddRange(new Control[]{browse,high,restore,motion});
+        timer.Tick+=delegate {
+            foreach(Pill p in Controls) p.Step();
+            Invalidate(new Rectangle(0,62,650,198));
+        };
+        Resize+=delegate{timer.Enabled=animate && WindowState!=FormWindowState.Minimized;};
+        FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy)e.Cancel=true;};
+        foreach(var drive in DriveInfo.GetDrives()) {
+            if(drive.DriveType!=DriveType.Fixed)continue;
             string root=Path.Combine(drive.Name,@"miHoYo Launcher\games\PetitPlanet Game");
-            if(File.Exists(Path.Combine(root,"PetitPlanet.exe"))) {folder.Text=root;break;}
+            if(File.Exists(Path.Combine(root,"PetitPlanet.exe"))){folder=root;break;}
         }
-        Scan();
+        Scan(); SetMotion();
+    }
+    void SetMotion() {
+        motion.Text=animate?"暂停动画":"开启动画";
+        foreach(Pill p in Controls){p.Motion=animate;p.Step();}
+        timer.Enabled=animate;Invalidate();
     }
     void Scan() {
-        high.Enabled=restore.Enabled=false;
-        if(folder.Text.Length==0){status.Text="请选择安装目录中的 PetitPlanet.exe。";return;}
-        try {
-            int current=Block.Inspect(Resource);
-            status.Text="当前资源档位   "+current+" FPS"+(current==60?"   ·   原版":"   ·   已修改");
-            high.Enabled=current!=240; restore.Enabled=current!=60;
-        } catch(Exception e){status.Text=e.Message;}
+        int old=fps;fps=0;error="";
+        if(folder.Length==0)error="请选择 PetitPlanet.exe";
+        else try {fps=Block.Inspect(Resource);} catch(Exception ex){error=ex.Message;}
+        if(old!=fps) change=Now;
+        high.Enabled=fps>0 && fps!=240;
+        restore.Enabled=fps>0 && fps!=60;
+        hint.SetToolTip(this,error.Length>0?error:folder);
+        Invalidate();
     }
-    void Apply(int target) {
-        string prompt=folder.Text+"\n\n将「60」档设为 "+target+" FPS，继续吗？\n备份目录\n"+backups;
+    async void Apply(int target) {
+        string prompt=folder+"\n\n请先退出游戏和启动器。\n将「60」档设为 "+target+" FPS，继续吗？\n备份目录\n"+backups;
         if(MessageBox.Show(this,prompt,Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-        try {Block.Change(Resource,target,backups); MessageBox.Show(this,"已完成并通过 SHA-256 校验。",Text);}
-        catch(Exception e){MessageBox.Show(this,e.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
-        Scan();
+        busy=true;browse.Enabled=high.Enabled=restore.Enabled=false;Invalidate();
+        string path=Resource;
+        try {
+            await Task.Run(delegate { Block.Change(path,target,backups); });
+            success=Now;
+        } catch(Exception e){MessageBox.Show(this,e.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        finally {busy=false;browse.Enabled=true;Scan();}
+    }
+    static void Star(Graphics g,float x,float y,float r,Color color) {
+        float a=r*.28f;
+        using(var b=new SolidBrush(color))g.FillPolygon(b,new PointF[]{
+            new PointF(x,y-r),new PointF(x+a,y-a),new PointF(x+r,y),new PointF(x+a,y+a),
+            new PointF(x,y+r),new PointF(x-a,y+a),new PointF(x-r,y),new PointF(x-a,y-a)});
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        Draw(e.Graphics,animate?Now:0);
+    }
+    void Draw(Graphics g,double t) {
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+        Color mint=Art.C(0x63f4d6),soft=Art.C(0xacc0df),gold=Art.C(0xffdc74);
+        g.DrawImage(logo,24,12,43,43);
+        Art.Write(g,"PetitPlanetFPS",new Rectangle(73,11,174,43),22,Color.White,true,false,"Segoe UI");
+        Art.Write(g,"星布谷地   /   v1.1",new Rectangle(246,13,220,42),14,soft);
+        var state=g.Save();
+        var sky=new Rectangle(0,62,650,198);
+        g.SetClip(sky);
+        using(var dusk=new LinearGradientBrush(sky,Art.C(0x172341),Art.C(0x39477e),14f))g.FillRectangle(dusk,sky);
+        for(int i=0;i<68;i++){
+            float x=238+(i*137%415), y=65+(i*79%192);
+            float f=(float)(.5+.5*Math.Sin(t*1.8+i*11));
+            Star(g,x,y,(i%9==0?4:1)+f*1.7f,Color.FromArgb(80+(int)(160*f),i%3==0?gold:Color.White));
+        }
+        var orbit=g.Save();
+        g.TranslateTransform(472,161);g.RotateTransform(-18);
+        for(int i=0;i<2;i++) {
+            int w=154+48*i,h=66+i*26;
+            using(var pen=new Pen(Color.FromArgb(58,soft),1.2f))g.DrawEllipse(pen,-w,-h,2*w,2*h);
+            double phase=t*(i==0?.62:-.38)+i*2.75;
+            for(int k=18;k>=0;k--){
+                double a=phase-k*(i==0?.014:-.014);
+                float r=k==0?4.3f:2-k*.092f;
+                using(var b=new SolidBrush(Color.FromArgb(250-k*13,i==0?gold:mint)))
+                    g.FillEllipse(b,(float)Math.Cos(a)*w-r,(float)Math.Sin(a)*h-r,2*r,2*r);
+            }
+        }
+        g.Restore(orbit);
+        var planet=g.Save();
+        g.TranslateTransform(472,161+(float)Math.Sin(t*1.7)*5);
+        g.RotateTransform((float)Math.Sin(t*1.25)*4);
+        g.DrawImage(logo,-91,-91,182,182);g.Restore(planet);
+        if(animate && t>=success && t-success<1.3){
+            float f=(float)((t-success)/1.3);
+            for(int i=0;i<18;i++)Star(g,472+(float)Math.Cos(i*2.4)*(70+105*f),
+                160+(float)Math.Sin(i*2.4)*(66+65*f),8*(1-f),i%2==0?mint:gold);
+        }
+        g.Restore(state);
+        Art.Write(g,"当前帧率档位",new Rectangle(30,81,205,31),16,soft,true);
+        float progress=animate?(float)Math.Min(1,Math.Max(0,(t-change)*3)):1;
+        int dy=(int)(14*(1-progress)*(1-progress));
+        Art.Write(g,fps==0?"—":fps.ToString(),new Rectangle(21,96+dy,199,106),84,
+            Color.FromArgb(100+(int)(155*progress),Color.White),true,false,"Segoe UI");
+        Art.Write(g,"FPS",new Rectangle(fps>=100?195:145,141+dy,80,46),24,mint,true,false,"Segoe UI");
+        string label=busy?"正在备份并校验…":fps==0?"等待识别":fps==60?"原版档位":"已修改";
+        Art.Write(g,label,new Rectangle(30,203,201,32),15,fps==0?gold:mint,true);
+        if(fps>0 && !busy) Art.Write(g,"·   SHA-256 已验证",new Rectangle(fps==60?112:96,203,182,32),14,soft);
+        Art.Write(g,"游戏目录",new Rectangle(27,268,160,27),15,Color.White,true);
+        Art.Write(g,"资源版本 6985709",new Rectangle(489,269,154,27),13,soft);
+        Art.Box(g,new Rectangle(28,301,451,44),12,Art.C(0x0c1429),Art.C(0x354564));
+        Art.Write(g,folder==""?"选择安装目录中的 PetitPlanet.exe":folder,new Rectangle(39,301,432,44),14,Color.White);
+        Art.Write(g,error==""?"游戏内请选择「60」档。实际帧率取决于硬件和同步设置。":error,
+            new Rectangle(27,436,604,25),14,error==""?soft:gold);
+        Art.Write(g,"非官方工具  ·  修改资源可能触发修复或带来账号风险。",new Rectangle(27,462,604,25),13,soft);
+    }
+    protected override void Dispose(bool disposing) {
+        if(disposing){timer.Dispose();hint.Dispose();if(logo!=null)logo.Dispose();}
+        base.Dispose(disposing);
     }
     [STAThread] static void Main() {
         Application.EnableVisualStyles();
         Application.Run(new MainWindow());
     }
 }
+
